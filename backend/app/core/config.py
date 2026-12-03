@@ -24,7 +24,23 @@ class Settings(BaseSettings):
     # Rules & Thresholds
     LOW_CONFIDENCE_THRESHOLD: float = float(os.getenv("LOW_CONFIDENCE_THRESHOLD", "0.65"))
     FUZZY_MATCH_THRESHOLD: float = float(os.getenv("FUZZY_MATCH_THRESHOLD", "85.0"))
-    
+
+    # Layout-Aware Extraction & VLM Fallback
+    EXTRACTION_MODE: str = os.getenv("EXTRACTION_MODE", "auto")  # auto | heuristic | layoutlmv3 | vlm
+    LAYOUT_OCR_BACKEND: str = os.getenv("LAYOUT_OCR_BACKEND", "auto")  # auto | surya | pymupdf_tesseract
+    ENABLE_LAYOUTLM: bool = os.getenv("ENABLE_LAYOUTLM", "false").lower() in ("1", "true", "yes")
+    LAYOUTLM_MODEL: str = os.getenv("LAYOUTLM_MODEL", "impira/layoutlm-document-qa")
+    VLM_FALLBACK_ENABLED: bool = os.getenv("VLM_FALLBACK_ENABLED", "true").lower() in ("1", "true", "yes")
+    GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
+    GEMINI_VLM_MODEL: str = os.getenv("GEMINI_VLM_MODEL", "gemini-4-hydrogen")
+
+    # Cryptographic Tamper Detection & DigiLocker Verification
+    DIGILOCKER_VERIFY_API_URL: str = os.getenv("DIGILOCKER_VERIFY_API_URL", "")
+    DIGILOCKER_API_KEY: str = os.getenv("DIGILOCKER_API_KEY", "")
+    DIGILOCKER_HMAC_SECRET: str = os.getenv("DIGILOCKER_HMAC_SECRET", "")
+    DIGILOCKER_PUBLIC_KEY_PEM: str = os.getenv("DIGILOCKER_PUBLIC_KEY_PEM", "")
+    TRUSTED_HASH_REGISTRY_PATH: str = os.getenv("TRUSTED_HASH_REGISTRY_PATH", "")
+
     # CORS
     CORS_ORIGINS: str = os.getenv("CORS_ORIGINS", "http://localhost:5173,http://localhost:3000,http://127.0.0.1:5173")
 

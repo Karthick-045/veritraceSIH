@@ -28,6 +28,8 @@ from app.api.rules import router as rules_router
 from app.api.benchmarks import router as benchmarks_router
 from app.api.dashboard import router as dashboard_router
 from app.api.simulation import router as simulation_router
+from app.api.remediation import router as remediation_router
+from app.api.jobs import router as jobs_router
 
 # Initialize tables
 Base.metadata.create_all(bind=engine)
@@ -76,6 +78,8 @@ app.include_router(rules_router, prefix=settings.API_PREFIX)
 app.include_router(benchmarks_router, prefix=settings.API_PREFIX)
 app.include_router(dashboard_router, prefix=settings.API_PREFIX)
 app.include_router(simulation_router, prefix=settings.API_PREFIX)
+app.include_router(remediation_router, prefix=settings.API_PREFIX)
+app.include_router(jobs_router, prefix=settings.API_PREFIX)
 
 @app.on_event("startup")
 def startup_seed():
@@ -98,18 +102,23 @@ def startup_seed():
             db.add_all([admin, reviewer])
             db.commit()
 
-        # Seed rules if none exist
-        if not db.query(ValidationRule).first():
-            for r in RULE_REGISTRY.values():
+        # Seed missing rules idempotently
+        existing_codes = {code for (code,) in db.query(ValidationRule.rule_code).all()}
+        added_rule = False
+        for r in RULE_REGISTRY.values():
+            if r.rule_code not in existing_codes:
                 db_rule = ValidationRule(
                     rule_code=r.rule_code,
                     name=r.name,
                     description=r.description,
                     version=r.version,
                     is_active=True,
-                    severity=r.severity
+                    severity=r.severity,
+                    parameters=dict(r.default_parameters) if getattr(r, "default_parameters", None) else None,
                 )
                 db.add(db_rule)
+                added_rule = True
+        if added_rule:
             db.commit()
     finally:
         db.close()

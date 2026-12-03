@@ -8,10 +8,16 @@ class CrossDocValueMismatchRule(Rule):
     version = "1.0"
     description = "Checks that critical entity values (such as Institution Name or ID) agree across uploaded documents."
     severity = "Medium"
+    default_parameters = {
+        "fuzzy_match_threshold": 85.0,
+        "target_keys": ["institution_name", "institution_id", "land_area", "intake_capacity"],
+    }
 
     def evaluate(self, claims: list[Claim], case_context: dict) -> list[EvaluatedFinding]:
         findings = []
-        target_keys = ["institution_name", "institution_id", "land_area", "intake_capacity"]
+        rule_params = (case_context.get("rule_parameters") or {}).get(self.rule_code) or {}
+        fuzzy_threshold = float(rule_params.get("fuzzy_match_threshold", 85.0))
+        target_keys = rule_params.get("target_keys") or ["institution_name", "institution_id", "land_area", "intake_capacity"]
 
         for key in target_keys:
             key_claims = [c for c in claims if c.key == key and c.usable]
@@ -29,7 +35,7 @@ class CrossDocValueMismatchRule(Rule):
                 # Use fuzzy similarity for institution names
                 if key == "institution_name":
                     sim = fuzz.token_set_ratio(v1, v2)
-                    if sim < 85.0:  # mismatch threshold
+                    if sim < fuzzy_threshold:  # configurable mismatch threshold
                         severity = "Medium"
                         findings.append(EvaluatedFinding(
                             rule_code=self.rule_code,

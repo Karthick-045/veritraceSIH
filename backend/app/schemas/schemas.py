@@ -56,10 +56,19 @@ class CaseOut(BaseModel):
     status: str
     review_date: Optional[datetime] = None
     assigned_to_id: Optional[int] = None
+    assigned_to_name: Optional[str] = None
+    assigned_to_email: Optional[str] = None
     created_at: datetime
     updated_at: datetime
     document_count: Optional[int] = 0
     finding_count: Optional[int] = 0
+    pending_findings_count: int = 0
+    needs_review_fields_count: int = 0
+    highest_severity: Optional[str] = None
+    sla_deadline_at: Optional[datetime] = None
+    sla_remaining_hours: Optional[float] = None
+    sla_status: str = "on_track"  # on_track | at_risk | breached | completed
+    priority_score: int = 0
 
     class Config:
         from_attributes = True
@@ -85,6 +94,8 @@ class DocumentOut(BaseModel):
     file_size_bytes: int
     sha256_hash: str
     status: str
+    integrity_status: str = "pending"
+    integrity_report: Optional[dict[str, Any]] = None
     created_at: datetime
 
     class Config:
@@ -125,6 +136,8 @@ class EvidenceItemOut(BaseModel):
     normalized_value: Optional[str] = None
     bbox: Optional[dict[str, Any]] = None
     document_name: Optional[str] = None
+    extraction_method: Optional[str] = None
+    confidence: Optional[float] = None
 
     class Config:
         from_attributes = True
@@ -187,14 +200,40 @@ class ValidationRuleOut(BaseModel):
     is_active: bool
     severity: str
     parameters: Optional[dict[str, Any]] = None
+    is_builtin: bool = True
 
     class Config:
         from_attributes = True
 
+class ValidationRuleCreate(BaseModel):
+    rule_code: str = Field(..., pattern=r"^[A-Z][A-Z0-9_]{2,90}$")
+    name: str = Field(..., min_length=3, max_length=255)
+    description: str = Field(..., min_length=3)
+    version: str = Field(default="1.0", max_length=20)
+    is_active: bool = True
+    severity: str = Field(default="Medium", pattern=r"^(Info|Low|Medium|High|Critical)$")
+    parameters: dict[str, Any]
+
 class ValidationRuleUpdate(BaseModel):
+    name: Optional[str] = Field(default=None, min_length=3, max_length=255)
+    description: Optional[str] = Field(default=None, min_length=3)
+    version: Optional[str] = Field(default=None, max_length=20)
     is_active: Optional[bool] = None
-    severity: Optional[str] = None
+    severity: Optional[str] = Field(default=None, pattern=r"^(Info|Low|Medium|High|Critical)$")
     parameters: Optional[dict[str, Any]] = None
+
+class RuleImportRequest(BaseModel):
+    format: str = Field(default="yaml", pattern=r"^(json|yaml|yml)$")
+    content: str = Field(..., min_length=2)
+    upsert: bool = True
+
+class RulePreviewRequest(BaseModel):
+    case_id: int
+    rule_code: Optional[str] = "PREVIEW_RULE"
+    name: Optional[str] = "Preview Rule"
+    description: Optional[str] = "Dry-run dynamic rule preview"
+    severity: str = Field(default="Medium", pattern=r"^(Info|Low|Medium|High|Critical)$")
+    parameters: dict[str, Any]
 
 # Graph
 class GraphNode(BaseModel):
@@ -272,3 +311,99 @@ class DashboardSummaryOut(BaseModel):
     system_truth_states: dict[str, int]  # Consistent, Potential inconsistency, Needs human review
     recent_activity: list[dict[str, Any]]
     latest_benchmark: Optional[dict[str, Any]] = None
+    active_jobs: list[dict[str, Any]] = []
+
+
+# Async Bulk Processing Jobs
+class BulkJobItemOut(BaseModel):
+    id: int
+    document_id: Optional[int] = None
+    filename: str
+    doc_type: str
+    status: str
+    stage_detail: Optional[str] = None
+    error_message: Optional[str] = None
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ProcessingJobOut(BaseModel):
+    id: int
+    job_key: str
+    case_id: int
+    case_number: Optional[str] = None
+    institution_name: Optional[str] = None
+    status: str
+    current_stage: str
+    total_files: int
+    completed_files: int
+    failed_files: int
+    progress_pct: float
+    run_analysis: bool
+    use_vlm: Optional[bool] = None
+    error_message: Optional[str] = None
+    created_at: datetime
+    started_at: Optional[datetime] = None
+    finished_at: Optional[datetime] = None
+    items: list[BulkJobItemOut] = []
+
+    class Config:
+        from_attributes = True
+
+
+# Admin Governance Oversight
+class ReviewerTurnaroundMetric(BaseModel):
+    user_id: int
+    full_name: str
+    email: str
+    role: str
+    assigned_cases: int
+    reviewed_cases: int
+    decisions_count: int
+    confirmed_count: int
+    dismissed_count: int
+    avg_turnaround_hours: Optional[float] = None
+    override_rate_pct: float = 0.0
+
+
+class RuleTriggerMetric(BaseModel):
+    rule_code: str
+    rule_name: str
+    total_triggers: int
+    pending_count: int
+    confirmed_count: int
+    dismissed_count: int
+    override_rate_pct: float = 0.0
+    highest_severity: str = "Medium"
+
+
+class BottleneckCaseItem(BaseModel):
+    case_id: int
+    case_number: str
+    institution_name: str
+    status: str
+    assigned_to_name: Optional[str] = None
+    pending_findings_count: int
+    highest_severity: Optional[str] = None
+    age_hours: float
+    sla_status: str
+    sla_remaining_hours: Optional[float] = None
+    bottleneck_reason: str
+
+
+class GovernanceDashboardOut(BaseModel):
+    total_decisions: int
+    overall_avg_turnaround_hours: Optional[float] = None
+    overall_override_rate_pct: float = 0.0
+    unassigned_cases_count: int
+    high_severity_pending_count: int
+    low_confidence_queue_count: int
+    sla_at_risk_count: int
+    sla_breached_count: int
+    status_breakdown: dict[str, int]
+    reviewer_turnarounds: list[ReviewerTurnaroundMetric]
+    rule_trigger_frequency: list[RuleTriggerMetric]
+    top_bottlenecks: list[BottleneckCaseItem]

@@ -182,6 +182,31 @@ def run_seed():
                 RuleEngine.execute_analysis(db, case_demo_2.id, user_id=reviewer.id)
                 print("[OK] CASE-DEMO-02 processed successfully")
 
+        # 5. Demo Case 3: CASE-DEMO-03 (Unassigned / Admin Queue Intake for Role Separation Demo)
+        case_demo_3 = db.query(ApplicationCase).filter(ApplicationCase.case_number == "CASE-DEMO-03").first()
+        if not case_demo_3:
+            case_demo_3 = ApplicationCase(
+                case_number="CASE-DEMO-03",
+                title="Unassigned Intake - Coastal Engineering Campus Renewal",
+                institution_name="Konkan Institute of Marine Technology",
+                status="pending",
+                review_date=datetime(2025, 6, 1, 0, 0, 0, tzinfo=timezone.utc),
+                assigned_to_id=None,
+            )
+            db.add(case_demo_3)
+            db.commit()
+            db.refresh(case_demo_3)
+            db.add(
+                AuditEvent(
+                    case_id=case_demo_3.id,
+                    user_id=admin.id,
+                    event_type="CASE_CREATED",
+                    payload={"case_number": "CASE-DEMO-03", "title": case_demo_3.title},
+                )
+            )
+            db.commit()
+            print("[OK] CASE-DEMO-03 (unassigned intake) seeded")
+
     finally:
         db.close()
 

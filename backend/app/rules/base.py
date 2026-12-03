@@ -62,6 +62,7 @@ class Rule(ABC):
     version: str
     description: str
     severity: str
+    default_parameters: dict[str, Any] = {}
 
     @abstractmethod
     def evaluate(self, claims: list[Claim], case_context: dict[str, Any]) -> list[EvaluatedFinding]:

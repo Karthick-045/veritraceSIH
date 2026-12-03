@@ -1,17 +1,193 @@
 import React, { useState } from 'react';
-import { Finding, EvidenceItem } from '../api/client';
+import { api, Finding, EvidenceItem, RemediationReport } from '../api/client';
 import { StatusBadge } from './StatusBadge';
-import { FileText, ArrowRightLeft, ShieldCheck, CheckCircle2, XCircle, AlertCircle, Sparkles } from 'lucide-react';
+import {
+  FileText,
+  ArrowRightLeft,
+  ShieldCheck,
+  CheckCircle2,
+  XCircle,
+  AlertCircle,
+  Sparkles,
+  ZoomIn,
+  ZoomOut,
+  Crosshair,
+} from 'lucide-react';
 
 interface EvidenceLensProps {
   finding: Finding;
   onReview: (decision: string, comment: string) => Promise<void>;
 }
 
+const METHOD_LABELS: Record<string, { label: string; badgeClass: string }> = {
+  layout_table_kv: {
+    label: 'Layout Table/KV',
+    badgeClass: 'bg-indigo-50 text-indigo-700 border-indigo-200',
+  },
+  vlm_gemini_anchored: {
+    label: 'Gemini VLM (Anchored)',
+    badgeClass: 'bg-violet-50 text-violet-700 border-violet-200',
+  },
+  vlm_gemini: {
+    label: 'Gemini VLM (Visual)',
+    badgeClass: 'bg-purple-50 text-purple-700 border-purple-200',
+  },
+  layoutlmv3: {
+    label: 'LayoutLMv3 QA',
+    badgeClass: 'bg-cyan-50 text-cyan-700 border-cyan-200',
+  },
+  regex_heuristic: {
+    label: 'Regex + Span BBox',
+    badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+  },
+};
+
+interface DocumentEvidencePaneProps {
+  evidence: EvidenceItem;
+  claimTag: 'CLAIM A' | 'CLAIM B';
+  tone: 'rose' | 'amber';
+}
+
+const DocumentEvidencePane: React.FC<DocumentEvidencePaneProps> = ({
+  evidence,
+  claimTag,
+  tone,
+}) => {
+  const [zoomToRegion, setZoomToRegion] = useState(false);
+
+  const bbox = evidence.bbox;
+  const hasValidBbox =
+    bbox !== undefined &&
+    bbox !== null &&
+    bbox.x1 > bbox.x0 &&
+    bbox.y1 > bbox.y0;
+
+  const focusX = hasValidBbox ? ((bbox.x0 + bbox.x1) / 2) * 100 : 50;
+  const focusY = hasValidBbox ? ((bbox.y0 + bbox.y1) / 2) * 100 : 50;
+
+  const methodInfo = evidence.extraction_method
+    ? METHOD_LABELS[evidence.extraction_method] ?? {
+        label: evidence.extraction_method,
+        badgeClass: 'bg-slate-100 text-slate-700 border-slate-200',
+      }
+    : null;
+
+  const borderColor = tone === 'rose' ? 'border-rose-500 bg-rose-500/15' : 'border-amber-500 bg-amber-500/15';
+  const tagBg = tone === 'rose' ? 'bg-rose-600' : 'bg-amber-600';
+  const iconColor = tone === 'rose' ? 'text-blue-600' : 'text-amber-600';
+
+  return (
+    <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-sm flex flex-col">
+      <div className="flex items-center justify-between gap-2 pb-2 mb-2 border-b border-slate-100 text-xs">
+        <span className="font-semibold text-slate-700 flex items-center gap-1.5 min-w-0 truncate">
+          <FileText size={14} className={`${iconColor} shrink-0`} />
+          <span className="truncate">{evidence.document_name}</span>
+        </span>
+        <div className="flex items-center gap-2 shrink-0">
+          {hasValidBbox && (
+            <button
+              type="button"
+              onClick={() => setZoomToRegion((z) => !z)}
+              className="inline-flex items-center gap-1 px-2 py-0.5 rounded border border-slate-200 bg-slate-50 hover:bg-slate-100 text-[10px] font-semibold text-slate-700 transition"
+              title={zoomToRegion ? 'Reset full-page view' : 'Zoom into highlighted region'}
+            >
+              {zoomToRegion ? <ZoomOut size={11} /> : <ZoomIn size={11} />}
+              {zoomToRegion ? '1x Page' : 'Zoom Region'}
+            </button>
+          )}
+          <span className="text-slate-500 font-mono">Page {evidence.page_number}</span>
+        </div>
+      </div>
+
+      {/* Tight relative wrapper sized exactly to rendered page image so % bbox coords align 1:1 */}
+      <div className="relative bg-slate-100 rounded border border-slate-200 h-80 overflow-hidden flex items-center justify-center">
+        <div
+          className="relative inline-block transition-transform duration-300 ease-out"
+          style={
+            zoomToRegion && hasValidBbox
+              ? {
+                  transform: 'scale(2.1)',
+                  transformOrigin: `${focusX}% ${focusY}%`,
+                }
+              : undefined
+          }
+        >
+          <img
+            src={`/api/documents/${evidence.document_id}/pages/${evidence.page_number}/image`}
+            alt={`Document ${claimTag}`}
+            className="block max-h-80 w-auto max-w-full select-none"
+            onError={(e) => {
+              (e.target as HTMLElement).style.display = 'none';
+            }}
+          />
+
+          {hasValidBbox && bbox && (
+            <div
+              className={`absolute border-2 ${borderColor} pulsing-highlight pointer-events-none rounded-sm`}
+              style={{
+                left: `${bbox.x0 * 100}%`,
+                top: `${bbox.y0 * 100}%`,
+                width: `${(bbox.x1 - bbox.x0) * 100}%`,
+                height: `${(bbox.y1 - bbox.y0) * 100}%`,
+              }}
+            >
+              <span
+                className={`absolute -top-5 left-0 text-[10px] ${tagBg} text-white px-1.5 py-0.5 rounded font-mono shadow whitespace-nowrap`}
+              >
+                {claimTag}
+              </span>
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="mt-2 text-xs bg-slate-50 p-2.5 rounded border border-slate-200 space-y-1">
+        <div className="flex flex-wrap items-center justify-between gap-1">
+          <span className="text-slate-500 font-medium">Extracted Claim ({evidence.field_key}):</span>
+          <div className="flex items-center gap-1.5">
+            {methodInfo && (
+              <span className={`px-1.5 py-0.5 rounded border text-[10px] font-semibold ${methodInfo.badgeClass}`}>
+                {methodInfo.label}
+              </span>
+            )}
+            {typeof evidence.confidence === 'number' && (
+              <span className="font-mono text-[10px] text-slate-600 bg-white px-1.5 py-0.5 rounded border border-slate-200">
+                conf {evidence.confidence.toFixed(2)}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="font-bold text-slate-900 text-sm font-mono break-words">
+          "{evidence.raw_value}"
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500">
+          {evidence.normalized_value && evidence.normalized_value !== evidence.raw_value ? (
+            <span>
+              Normalized: <span className="font-mono text-slate-700">{evidence.normalized_value}</span>
+            </span>
+          ) : (
+            <span />
+          )}
+          {hasValidBbox && bbox ? (
+            <span className="font-mono text-[10px] text-slate-400 inline-flex items-center gap-1">
+              <Crosshair size={10} />
+              [{bbox.x0.toFixed(2)}, {bbox.y0.toFixed(2)}, {bbox.x1.toFixed(2)}, {bbox.y1.toFixed(2)}]
+            </span>
+          ) : (
+            <span className="text-[10px] text-amber-600 font-medium">No bounding box anchored</span>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
 export const EvidenceLens: React.FC<EvidenceLensProps> = ({ finding, onReview }) => {
   const [comment, setComment] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [clarificationDraft, setClarificationDraft] = useState<string | null>(null);
+  const [findingRemediation, setFindingRemediation] = useState<RemediationReport | null>(null);
+  const [generatingRemediation, setGeneratingRemediation] = useState(false);
 
   const evA = finding.evidence_items[0];
   const evB = finding.evidence_items[1] || finding.evidence_items[0];
@@ -30,9 +206,18 @@ export const EvidenceLens: React.FC<EvidenceLensProps> = ({ finding, onReview })
     }
   };
 
-  const generateClarificationDraft = () => {
-    const text = `To,\nThe Authorized Representative,\nReference: Application Inconsistency Scrutiny - Rule [${finding.rule_code} v${finding.rule_version}]\n\nDuring routine automated validation of your application documents, the following discrepancy was noted:\n\n• Discrepancy: ${finding.title}\n• Details: ${finding.explanation}\n• Source Evidence 1: ${evA.document_name} (Page ${evA.page_number}) indicates "${evA.raw_value}".\n${evB !== evA ? `• Source Evidence 2: ${evB.document_name} (Page ${evB.page_number}) indicates "${evB.raw_value}".\n` : ''}\nPlease provide necessary documentary clarification or amended certificates within 7 working days to resume institutional processing.\n\nOffice of Verification Scrutiny\nGovernment Application Scrutiny Directorate`;
-    setClarificationDraft(text);
+  const generateClarificationDraft = async () => {
+    setGeneratingRemediation(true);
+    try {
+      const report = await api.generateFindingRemediation(finding.id, true);
+      setFindingRemediation(report);
+      setClarificationDraft(report.applicant_deficiency_letter);
+    } catch {
+      const fallbackText = `To,\nThe Authorized Representative,\nReference: Application Inconsistency Scrutiny - Rule [${finding.rule_code} v${finding.rule_version}]\n\nDuring routine automated validation of your application documents, the following discrepancy was noted:\n\n• Discrepancy: ${finding.title}\n• Details: ${finding.explanation}\n• Source Evidence 1: ${evA.document_name} (Page ${evA.page_number}) indicates "${evA.raw_value}".\n${evB !== evA ? `• Source Evidence 2: ${evB.document_name} (Page ${evB.page_number}) indicates "${evB.raw_value}".\n` : ''}\nPlease provide necessary documentary clarification or amended certificates within 7 working days to resume institutional processing.\n\nOffice of Verification Scrutiny\nGovernment Application Scrutiny Directorate`;
+      setClarificationDraft(fallbackText);
+    } finally {
+      setGeneratingRemediation(false);
+    }
   };
 
   return (
@@ -53,10 +238,11 @@ export const EvidenceLens: React.FC<EvidenceLensProps> = ({ finding, onReview })
         <div className="flex items-center gap-2">
           <button
             onClick={generateClarificationDraft}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition"
+            disabled={generatingRemediation}
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700 transition disabled:opacity-50"
           >
             <Sparkles size={14} className="text-amber-400" />
-            Generate Clarification Draft
+            {generatingRemediation ? 'Generating...' : 'Generate Remediation & Letter'}
           </button>
         </div>
       </div>
@@ -79,107 +265,8 @@ export const EvidenceLens: React.FC<EvidenceLensProps> = ({ finding, onReview })
             <ArrowRightLeft size={18} />
           </div>
 
-          {/* Left Side: Source A */}
-          <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-sm flex flex-col">
-            <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 text-xs">
-              <span className="font-semibold text-slate-700 flex items-center gap-1.5">
-                <FileText size={14} className="text-blue-600" />
-                {evA.document_name}
-              </span>
-              <span className="text-slate-500 font-mono">Page {evA.page_number}</span>
-            </div>
-
-            <div className="relative bg-slate-50 rounded border border-slate-200 h-80 overflow-hidden flex items-center justify-center group">
-              <img
-                src={`/api/documents/${evA.document_id}/pages/${evA.page_number}/image`}
-                alt="Document Source A"
-                className="max-h-full max-w-full object-contain"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                }}
-              />
-
-              {/* Bounding Box Highlight Overlay */}
-              {evA.bbox && (
-                <div
-                  className="absolute border-2 border-rose-500 bg-rose-500/15 pulsing-highlight pointer-events-none rounded transition"
-                  style={{
-                    left: `${evA.bbox.x0 * 100}%`,
-                    top: `${evA.bbox.y0 * 100}%`,
-                    width: `${(evA.bbox.x1 - evA.bbox.x0) * 100}%`,
-                    height: `${(evA.bbox.y1 - evA.bbox.y0) * 100}%`,
-                  }}
-                >
-                  <span className="absolute -top-5 left-0 text-[10px] bg-rose-600 text-white px-1.5 py-0.2 rounded font-mono shadow">
-                    CLAIM A
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-2 text-xs bg-slate-50 p-2 rounded border border-slate-200">
-              <span className="text-slate-500 font-medium">Extracted Claim:</span>
-              <div className="font-bold text-slate-900 text-sm mt-0.5 font-mono">
-                "{evA.raw_value}"
-              </div>
-              {evA.normalized_value && evA.normalized_value !== evA.raw_value && (
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  Normalized: <span className="font-mono text-slate-700">{evA.normalized_value}</span>
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Right Side: Source B */}
-          <div className="bg-white rounded-lg border border-slate-200 p-3 shadow-sm flex flex-col">
-            <div className="flex items-center justify-between pb-2 mb-2 border-b border-slate-100 text-xs">
-              <span className="font-semibold text-slate-700 flex items-center gap-1.5">
-                <FileText size={14} className="text-amber-600" />
-                {evB.document_name}
-              </span>
-              <span className="text-slate-500 font-mono">Page {evB.page_number}</span>
-            </div>
-
-            <div className="relative bg-slate-50 rounded border border-slate-200 h-80 overflow-hidden flex items-center justify-center group">
-              <img
-                src={`/api/documents/${evB.document_id}/pages/${evB.page_number}/image`}
-                alt="Document Source B"
-                className="max-h-full max-w-full object-contain"
-                onError={(e) => {
-                  (e.target as HTMLElement).style.display = 'none';
-                }}
-              />
-
-              {/* Bounding Box Highlight Overlay */}
-              {evB.bbox && (
-                <div
-                  className="absolute border-2 border-amber-500 bg-amber-500/15 pulsing-highlight pointer-events-none rounded transition"
-                  style={{
-                    left: `${evB.bbox.x0 * 100}%`,
-                    top: `${evB.bbox.y0 * 100}%`,
-                    width: `${(evB.bbox.x1 - evB.bbox.x0) * 100}%`,
-                    height: `${(evB.bbox.y1 - evB.bbox.y0) * 100}%`,
-                  }}
-                >
-                  <span className="absolute -top-5 left-0 text-[10px] bg-amber-600 text-white px-1.5 py-0.2 rounded font-mono shadow">
-                    CLAIM B
-                  </span>
-                </div>
-              )}
-            </div>
-
-            <div className="mt-2 text-xs bg-slate-50 p-2 rounded border border-slate-200">
-              <span className="text-slate-500 font-medium">Extracted Claim:</span>
-              <div className="font-bold text-slate-900 text-sm mt-0.5 font-mono">
-                "{evB.raw_value}"
-              </div>
-              {evB.normalized_value && evB.normalized_value !== evB.raw_value && (
-                <div className="text-[11px] text-slate-500 mt-0.5">
-                  Normalized: <span className="font-mono text-slate-700">{evB.normalized_value}</span>
-                </div>
-              )}
-            </div>
-          </div>
+          <DocumentEvidencePane evidence={evA} claimTag="CLAIM A" tone="rose" />
+          <DocumentEvidencePane evidence={evB} claimTag="CLAIM B" tone="amber" />
         </div>
       </div>
 
@@ -205,9 +292,18 @@ export const EvidenceLens: React.FC<EvidenceLensProps> = ({ finding, onReview })
           </div>
 
           {clarificationDraft && (
-            <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-              <div className="flex items-center justify-between text-xs font-bold text-blue-900 mb-1">
-                <span>Neutral Clarification Letter Draft</span>
+            <div className="mt-3 p-3 bg-blue-50 border border-blue-200 rounded-lg space-y-2">
+              <div className="flex items-center justify-between text-xs font-bold text-blue-900">
+                <span>
+                  Plain-English Remediation & Deficiency Notice
+                  {findingRemediation && (
+                    <span className="ml-2 font-mono text-[10px] px-1.5 py-0.5 rounded bg-blue-100 text-blue-700">
+                      {findingRemediation.generation_mode === 'llm_gemini'
+                        ? 'Gemini LLM'
+                        : 'Deterministic Plain-English'}
+                    </span>
+                  )}
+                </span>
                 <button
                   onClick={() => navigator.clipboard.writeText(clarificationDraft)}
                   className="text-blue-600 hover:underline"
@@ -215,6 +311,14 @@ export const EvidenceLens: React.FC<EvidenceLensProps> = ({ finding, onReview })
                   Copy to Clipboard
                 </button>
               </div>
+              {findingRemediation?.action_items?.[0] && (
+                <div className="text-[11px] bg-white border border-blue-200 rounded p-2 text-slate-700">
+                  <span className="font-bold text-slate-900">
+                    Target Document: {findingRemediation.action_items[0].target_document_name} —{' '}
+                  </span>
+                  {findingRemediation.action_items[0].exact_fix_instructions}
+                </div>
+              )}
               <textarea
                 value={clarificationDraft}
                 onChange={(e) => setClarificationDraft(e.target.value)}

@@ -56,6 +56,8 @@ class Document(Base):
     file_size_bytes = Column(Integer, nullable=False)
     sha256_hash = Column(String(64), nullable=False, index=True)
     status = Column(String(50), nullable=False, default="uploaded")  # uploaded | extracted | failed
+    integrity_status = Column(String(50), nullable=False, default="pending")  # pending | verified | flagged | unverified
+    integrity_report = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=utc_now, nullable=False)
 
     case = relationship("ApplicationCase", back_populates="documents")
@@ -249,3 +251,43 @@ class BenchmarkCaseResult(Base):
     duration_ms = Column(Integer, nullable=False, default=0)
 
     benchmark_run = relationship("BenchmarkRun", back_populates="case_results")
+
+
+class ProcessingJob(Base):
+    __tablename__ = "processing_jobs"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_key = Column(String(64), unique=True, index=True, nullable=False)
+    case_id = Column(Integer, ForeignKey("application_cases.id"), nullable=False, index=True)
+    status = Column(String(50), nullable=False, default="queued")  # queued | processing | completed | completed_with_errors | failed
+    current_stage = Column(String(50), nullable=False, default="queued")  # queued | extracting | analyzing | completed | failed
+    total_files = Column(Integer, nullable=False, default=0)
+    completed_files = Column(Integer, nullable=False, default=0)
+    failed_files = Column(Integer, nullable=False, default=0)
+    progress_pct = Column(Float, nullable=False, default=0.0)
+    run_analysis = Column(Boolean, nullable=False, default=True)
+    use_vlm = Column(Boolean, nullable=True)
+    error_message = Column(Text, nullable=True)
+    created_by = Column(Integer, ForeignKey("users.id"), nullable=True)
+    created_at = Column(DateTime, default=utc_now, nullable=False, index=True)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+    items = relationship("BulkJobItem", back_populates="job", cascade="all, delete-orphan")
+
+
+class BulkJobItem(Base):
+    __tablename__ = "bulk_job_items"
+
+    id = Column(Integer, primary_key=True, index=True)
+    job_id = Column(Integer, ForeignKey("processing_jobs.id"), nullable=False, index=True)
+    document_id = Column(Integer, ForeignKey("documents.id"), nullable=True)
+    filename = Column(String(255), nullable=False)
+    doc_type = Column(String(100), nullable=False, default="general")
+    status = Column(String(50), nullable=False, default="queued")  # queued | extracting | completed | failed
+    stage_detail = Column(String(100), nullable=True, default="Queued")
+    error_message = Column(Text, nullable=True)
+    started_at = Column(DateTime, nullable=True)
+    finished_at = Column(DateTime, nullable=True)
+
+    job = relationship("ProcessingJob", back_populates="items")

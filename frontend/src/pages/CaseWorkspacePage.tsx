@@ -6,6 +6,8 @@ import {
   Finding,
   ExtractedField,
   AuditEvent,
+  RemediationReport,
+  ProcessingJob,
 } from '../api/client';
 import { EvidenceLens } from '../components/EvidenceLens';
 import { CaseEvidenceGraph } from '../components/CaseEvidenceGraph';
@@ -44,23 +46,47 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
   const [reproducing, setReproducing] = useState(false);
   const [reproduceResult, setReproduceResult] = useState<any | null>(null);
 
-  // Tabs: lens | fields | graph | audit | upload
-  const [activeTab, setActiveTab] = useState<'lens' | 'fields' | 'graph' | 'audit' | 'upload'>('lens');
+  // Tabs: lens | remediation | fields | graph | audit | upload
+  const [activeTab, setActiveTab] = useState<'lens' | 'remediation' | 'fields' | 'graph' | 'audit' | 'upload'>('lens');
   const [selectedFindingIndex, setSelectedFindingIndex] = useState(0);
+  const [remediationReport, setRemediationReport] = useState<RemediationReport | null>(null);
+  const [generatingRemediation, setGeneratingRemediation] = useState(false);
 
   // Field editing state
   const [editingFieldId, setEditingFieldId] = useState<number | null>(null);
   const [correctedValue, setCorrectedValue] = useState('');
   const [correctionReason, setCorrectionReason] = useState('');
 
-  // Upload file state
-  const [uploadFile, setUploadFile] = useState<File | null>(null);
+  // Upload file state (supports single sync or multi-file async bulk queue)
+  const [uploadFiles, setUploadFiles] = useState<File[]>([]);
   const [uploadDocType, setUploadDocType] = useState('general');
+  const [uploadUseVlm, setUploadUseVlm] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [activeBulkJob, setActiveBulkJob] = useState<ProcessingJob | null>(null);
+  const [reprocessingDocId, setReprocessingDocId] = useState<number | null>(null);
+  const [verifyingDocId, setVerifyingDocId] = useState<number | null>(null);
 
   useEffect(() => {
     loadAllData();
   }, [caseId]);
+
+  useEffect(() => {
+    if (!activeBulkJob || !['queued', 'processing'].includes(activeBulkJob.status)) {
+      return;
+    }
+    const timer = window.setInterval(async () => {
+      try {
+        const updated = await api.getJob(activeBulkJob.id);
+        setActiveBulkJob(updated);
+        if (!['queued', 'processing'].includes(updated.status)) {
+          await loadAllData();
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }, 1200);
+    return () => window.clearInterval(timer);
+  }, [activeBulkJob]);
 
   const loadAllData = async () => {
     try {
@@ -138,17 +164,91 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
 
   const handleUploadDocument = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!uploadFile) return;
+    if (uploadFiles.length === 0) return;
     try {
       setUploading(true);
-      await api.uploadDocument(caseId, uploadFile, uploadDocType);
-      setUploadFile(null);
-      await loadAllData();
-      alert('Document uploaded and extracted successfully.');
+      if (uploadFiles.length > 1) {
+        const job = await api.uploadDocumentsBulk(
+          caseId,
+          uploadFiles,
+          uploadDocType,
+          uploadUseVlm ? true : undefined,
+          true,
+        );
+        setActiveBulkJob(job);
+        setUploadFiles([]);
+      } else {
+        await api.uploadDocument(
+          caseId,
+          uploadFiles[0],
+          uploadDocType,
+          uploadUseVlm ? true : undefined,
+        );
+        setUploadFiles([]);
+        await loadAllData();
+        alert('Document uploaded and extracted successfully.');
+      }
     } catch (err: any) {
       alert(`Upload failed: ${err.message}`);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleQueueBulkUpload = async () => {
+    if (uploadFiles.length === 0) return;
+    try {
+      setUploading(true);
+      const job = await api.uploadDocumentsBulk(
+        caseId,
+        uploadFiles,
+        uploadDocType,
+        uploadUseVlm ? true : undefined,
+        true,
+      );
+      setActiveBulkJob(job);
+      setUploadFiles([]);
+    } catch (err: any) {
+      alert(`Bulk queue failed: ${err.message}`);
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleReprocessDocument = async (docId: number, useVlm?: boolean) => {
+    try {
+      setReprocessingDocId(docId);
+      await api.reprocessDocument(docId, useVlm);
+      await loadAllData();
+    } catch (err: any) {
+      alert(`Re-extraction failed: ${err.message}`);
+    } finally {
+      setReprocessingDocId(null);
+    }
+  };
+
+  const handleVerifyIntegrity = async (docId: number) => {
+    try {
+      setVerifyingDocId(docId);
+      await api.verifyDocumentIntegrity(docId);
+      await loadAllData();
+    } catch (err: any) {
+      alert(`Integrity verification failed: ${err.message}`);
+    } finally {
+      setVerifyingDocId(null);
+    }
+  };
+
+  const handleGenerateRemediation = async (useLlm: boolean = true) => {
+    try {
+      setGeneratingRemediation(true);
+      setActiveTab('remediation');
+      const report = await api.generateCaseRemediation(caseId, useLlm);
+      setRemediationReport(report);
+    } catch (err: any) {
+      alert(`Remediation generation failed: ${err.message}`);
+    } finally {
+      setGeneratingRemediation(false);
     }
   };
 
@@ -189,7 +289,16 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
         </div>
 
         {/* Action Controls */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={() => handleGenerateRemediation(true)}
+            disabled={generatingRemediation}
+            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg shadow-sm transition disabled:opacity-50"
+          >
+            <Sparkles size={14} />
+            {generatingRemediation ? 'Explaining...' : 'Deficiency Report'}
+          </button>
+
           <button
             onClick={handleRunAnalysis}
             disabled={analyzing}
@@ -260,8 +369,8 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
           <div className="p-2.5 rounded-lg bg-slate-800/80 border border-slate-700 flex items-center gap-2.5">
             <CheckCircle2 size={18} className="text-emerald-400 shrink-0" />
             <div className="text-xs">
-              <div className="font-bold text-slate-200">2. Text Extracted</div>
-              <div className="text-[10px] text-slate-400 font-mono">PyMuPDF / Word BBoxes</div>
+              <div className="font-bold text-slate-200">2. Layout Parsed</div>
+              <div className="text-[10px] text-slate-400 font-mono">Layout OCR / VLM BBoxes</div>
             </div>
           </div>
 
@@ -344,7 +453,183 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
           <Upload size={15} />
           Documents & Upload ({documents.length})
         </button>
+
+        <button
+          onClick={() => {
+            setActiveTab('remediation');
+            if (!remediationReport && !generatingRemediation) {
+              void handleGenerateRemediation(true);
+            }
+          }}
+          className={`flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-lg transition ${
+            activeTab === 'remediation'
+              ? 'bg-indigo-700 text-white shadow-sm'
+              : 'text-slate-600 hover:bg-slate-100'
+          }`}
+        >
+          <Sparkles size={15} />
+          Deficiency Report
+        </button>
       </div>
+
+      {/* TAB CONTENT 6: PLAIN-ENGLISH DEFICIENCY & REMEDIATION REPORT */}
+      {activeTab === 'remediation' && (
+        <div className="space-y-4">
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
+                <Sparkles size={18} className="text-indigo-700" />
+                Plain-English Deficiency & Remediation Report
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Translates cross-document conflicts and rule violations into exact document-replacement and value-alignment steps.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => handleGenerateRemediation(true)}
+                disabled={generatingRemediation}
+                className="px-3.5 py-2 text-xs font-bold bg-indigo-700 hover:bg-indigo-800 text-white rounded-lg transition disabled:opacity-50"
+              >
+                {generatingRemediation ? 'Generating Report...' : 'Regenerate (LLM / Auto)'}
+              </button>
+              <button
+                onClick={() => handleGenerateRemediation(false)}
+                disabled={generatingRemediation}
+                className="px-3 py-2 text-xs font-semibold bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg transition disabled:opacity-50"
+              >
+                Deterministic Only
+              </button>
+            </div>
+          </div>
+
+          {generatingRemediation && !remediationReport ? (
+            <div className="bg-white p-12 text-center rounded-xl border border-slate-200 text-xs text-slate-500">
+              Synthesizing plain-English deficiency & value-alignment report...
+            </div>
+          ) : remediationReport ? (
+            <div className="space-y-4">
+              {/* Executive Summary */}
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span
+                      className={`px-2.5 py-0.5 rounded-full text-xs font-bold border ${
+                        remediationReport.overall_readiness === 'ready_for_approval'
+                          ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                          : remediationReport.overall_readiness === 'reupload_required'
+                          ? 'bg-rose-50 text-rose-700 border-rose-200'
+                          : 'bg-amber-50 text-amber-700 border-amber-200'
+                      }`}
+                    >
+                      {remediationReport.overall_readiness.replace(/_/g, ' ').toUpperCase()}
+                    </span>
+                    <span className="font-mono text-[11px] bg-indigo-50 text-indigo-700 px-2 py-0.5 rounded border border-indigo-200">
+                      {remediationReport.generation_mode === 'llm_gemini'
+                        ? 'Gemini LLM Grounded'
+                        : 'Deterministic Plain-English'}
+                    </span>
+                  </div>
+                  <span className="text-xs text-slate-500 font-mono">
+                    {remediationReport.findings_covered} finding(s) covered
+                  </span>
+                </div>
+                <p className="text-sm text-slate-800 leading-relaxed">
+                  {remediationReport.executive_summary}
+                </p>
+              </div>
+
+              {/* Action Items Checklist */}
+              {remediationReport.action_items.length > 0 && (
+                <div className="space-y-3">
+                  {remediationReport.action_items.map((item, idx) => (
+                    <div
+                      key={`${item.target_document_name}-${idx}`}
+                      className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <StatusBadge status={item.priority} size="sm" />
+                          <span className="text-xs font-bold text-slate-900 flex items-center gap-1.5">
+                            <FileText size={14} className="text-blue-700" />
+                            Target Document: {item.target_document_name}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] uppercase px-2 py-0.5 rounded bg-slate-100 text-slate-700 border border-slate-200">
+                          {item.recommended_action.replace(/_/g, ' ')}
+                        </span>
+                      </div>
+
+                      <div className="text-xs text-slate-700 space-y-1">
+                        <p>
+                          <span className="font-semibold text-slate-900">Issue: </span>
+                          {item.plain_english_issue}
+                        </p>
+                        <p className="bg-blue-50/70 border border-blue-100 rounded-lg p-2.5 text-slate-800">
+                          <span className="font-bold text-blue-900">Exact Remediation: </span>
+                          {item.exact_fix_instructions}
+                        </p>
+                      </div>
+
+                      {item.values_to_align.length > 0 && (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-xs text-left border border-slate-200 rounded-lg overflow-hidden">
+                            <thead className="bg-slate-50 text-slate-600 text-[11px] uppercase">
+                              <tr>
+                                <th className="py-1.5 px-3">Field</th>
+                                <th className="py-1.5 px-3">Current Value</th>
+                                <th className="py-1.5 px-3">Must Align With</th>
+                                <th className="py-1.5 px-3">Reference Source</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-100 font-mono">
+                              {item.values_to_align.map((v, vIdx) => (
+                                <tr key={vIdx}>
+                                  <td className="py-1.5 px-3 font-semibold text-slate-800">
+                                    {v.field_key}
+                                  </td>
+                                  <td className="py-1.5 px-3 text-rose-700">{v.current_value}</td>
+                                  <td className="py-1.5 px-3 text-emerald-700 font-semibold">
+                                    {v.target_value}
+                                  </td>
+                                  <td className="py-1.5 px-3 text-slate-500">{v.source_document}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Ready-to-send Institutional Deficiency Letter */}
+              <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <h3 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
+                    Institutional Deficiency & Remediation Notice
+                  </h3>
+                  <button
+                    onClick={() =>
+                      navigator.clipboard.writeText(remediationReport.applicant_deficiency_letter)
+                    }
+                    className="text-xs font-bold text-blue-700 hover:underline"
+                  >
+                    Copy Notice to Clipboard
+                  </button>
+                </div>
+                <textarea
+                  readOnly
+                  rows={12}
+                  value={remediationReport.applicant_deficiency_letter}
+                  className="w-full text-xs font-mono p-3 bg-slate-50 border border-slate-200 rounded-lg text-slate-800"
+                />
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
 
       {/* TAB CONTENT 1: EVIDENCE LENS */}
       {activeTab === 'lens' && (
@@ -428,6 +713,7 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
                   <th className="py-2.5 px-4">Document / Page</th>
                   <th className="py-2.5 px-4">Raw Extracted Value</th>
                   <th className="py-2.5 px-4">Normalized Value</th>
+                  <th className="py-2.5 px-4 text-center">Extractor</th>
                   <th className="py-2.5 px-4 text-center">Confidence</th>
                   <th className="py-2.5 px-4 text-center">Status</th>
                   <th className="py-2.5 px-4 text-right">Actions</th>
@@ -447,6 +733,11 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
                     </td>
                     <td className="py-2.5 px-4 font-mono text-blue-700">
                       {f.normalized_value || <span className="italic text-slate-400">None</span>}
+                    </td>
+                    <td className="py-2.5 px-4 text-center">
+                      <span className="font-mono text-[10px] px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200">
+                        {f.extraction_method}
+                      </span>
                     </td>
                     <td className="py-2.5 px-4 text-center">
                       <span className="font-mono text-xs px-2 py-0.5 rounded bg-slate-100">
@@ -551,19 +842,22 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
       {/* TAB CONTENT 5: DOCUMENTS & UPLOAD */}
       {activeTab === 'upload' && (
         <div className="space-y-6">
-          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
-            <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-2">
-              Upload Additional PDF to Bundle
-            </h3>
-            <p className="text-xs text-slate-500 mb-4">
-              Files are stored in private encrypted storage, checksummed with SHA256, and processed by PyMuPDF / Tesseract.
-            </p>
+          <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6 space-y-4">
+            <div>
+              <h3 className="text-sm font-bold text-slate-900 uppercase tracking-wider mb-1">
+                Upload PDFs to Bundle (Single or Async Bulk Queue)
+              </h3>
+              <p className="text-xs text-slate-500">
+                Select one file for immediate extraction or multiple PDFs to queue concurrent background extraction, tamper verification, and rule evaluation.
+              </p>
+            </div>
 
             <form onSubmit={handleUploadDocument} className="flex flex-wrap items-center gap-4">
               <input
                 type="file"
+                multiple
                 accept=".pdf,image/png,image/jpeg"
-                onChange={(e) => setUploadFile(e.target.files?.[0] || null)}
+                onChange={(e) => setUploadFiles(Array.from(e.target.files || []))}
                 className="text-xs text-slate-600 file:mr-3 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-xs file:font-semibold file:bg-blue-50 file:text-blue-700 hover:file:bg-blue-100"
               />
 
@@ -579,14 +873,70 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
                 <option value="general">General Statutory Document</option>
               </select>
 
+              <label className="inline-flex items-center gap-1.5 text-xs text-slate-700 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={uploadUseVlm}
+                  onChange={(e) => setUploadUseVlm(e.target.checked)}
+                  className="rounded border-slate-300 text-blue-700 focus:ring-blue-500"
+                />
+                Force VLM Extraction
+              </label>
+
               <button
                 type="submit"
-                disabled={!uploadFile || uploading}
+                disabled={uploadFiles.length === 0 || uploading}
                 className="px-4 py-2 bg-blue-700 hover:bg-blue-800 text-white text-xs font-bold rounded-lg transition disabled:opacity-50"
               >
-                {uploading ? 'Processing Extraction...' : 'Upload & Extract'}
+                {uploading
+                  ? 'Uploading...'
+                  : uploadFiles.length > 1
+                  ? `Queue ${uploadFiles.length} PDFs Async`
+                  : 'Upload & Extract'}
               </button>
+
+              {uploadFiles.length === 1 && (
+                <button
+                  type="button"
+                  onClick={handleQueueBulkUpload}
+                  disabled={uploading}
+                  className="px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-xs font-bold rounded-lg transition disabled:opacity-50"
+                >
+                  Queue Async Job
+                </button>
+              )}
             </form>
+
+            {activeBulkJob && (
+              <div className="p-4 rounded-xl border border-indigo-200 bg-indigo-50/60 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="font-mono font-bold text-indigo-900">
+                    Bulk Job JOB-{activeBulkJob.job_key} ({activeBulkJob.status})
+                  </span>
+                  <span className="font-mono font-semibold text-indigo-700">
+                    {activeBulkJob.completed_files + activeBulkJob.failed_files}/
+                    {activeBulkJob.total_files} files · {activeBulkJob.progress_pct.toFixed(0)}% (
+                    {activeBulkJob.current_stage})
+                  </span>
+                </div>
+                <div className="w-full h-2 bg-indigo-100 rounded-full overflow-hidden">
+                  <div
+                    className="h-full bg-indigo-600 transition-all duration-300"
+                    style={{ width: `${Math.max(4, activeBulkJob.progress_pct)}%` }}
+                  />
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {activeBulkJob.items.map((item) => (
+                    <span
+                      key={item.id}
+                      className="text-[10px] font-mono px-2 py-0.5 rounded bg-white border border-indigo-200 text-slate-700"
+                    >
+                      {item.filename}: {item.status}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="bg-white rounded-xl border border-slate-200 shadow-sm p-6">
@@ -608,20 +958,77 @@ export const CaseWorkspacePage: React.FC<CaseWorkspacePageProps> = ({ caseId, on
                     <div className="text-[10px] text-slate-400 font-mono mt-1 truncate">
                       SHA256: {doc.sha256_hash.substring(0, 16)}...
                     </div>
+
+                    {/* Cryptographic & Metadata Integrity Summary */}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                          doc.integrity_status === 'verified'
+                            ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                            : doc.integrity_status === 'flagged'
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : 'bg-slate-100 text-slate-600 border-slate-200'
+                        }`}
+                      >
+                        {doc.integrity_status === 'verified'
+                          ? 'Crypto Verified'
+                          : doc.integrity_status === 'flagged'
+                          ? `Tamper Signals (${doc.integrity_report?.signals?.length ?? 1})`
+                          : 'Unverified Provenance'}
+                      </span>
+                      {doc.integrity_report?.pdf_metadata?.signature_count ? (
+                        <span className="px-1.5 py-0.5 rounded bg-blue-50 text-blue-700 border border-blue-200 text-[10px] font-mono">
+                          Sig: {doc.integrity_report.pdf_metadata.signature_count}
+                        </span>
+                      ) : null}
+                      {doc.integrity_report?.qr_digilocker?.qr_count ? (
+                        <span className="px-1.5 py-0.5 rounded bg-violet-50 text-violet-700 border border-violet-200 text-[10px] font-mono">
+                          QR: {doc.integrity_report.qr_digilocker.qr_count}
+                        </span>
+                      ) : null}
+                    </div>
+
+                    {doc.integrity_report?.signals && doc.integrity_report.signals.length > 0 && (
+                      <ul className="mt-2 space-y-1 bg-rose-50/70 border border-rose-200 rounded-lg p-2 text-[10px] text-rose-900">
+                        {doc.integrity_report.signals.slice(0, 3).map((sig, idx) => (
+                          <li key={`${sig.code}-${idx}`} className="leading-snug">
+                            <span className="font-mono font-bold">[{sig.code}]</span> {sig.title}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
 
-                  <div className="mt-3 pt-3 border-t border-slate-200 flex items-center justify-between">
+                  <div className="mt-3 pt-3 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2">
                     <span className="text-emerald-700 text-xs font-medium flex items-center gap-1">
                       <CheckCircle2 size={14} /> Extracted
                     </span>
-                    <a
-                      href={`/api/documents/${doc.id}/pages/1/image`}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="text-xs font-semibold text-blue-700 hover:underline flex items-center gap-1"
-                    >
-                      View Rendered Page <ExternalLink size={12} />
-                    </a>
+                    <div className="flex items-center gap-2.5">
+                      <button
+                        type="button"
+                        onClick={() => handleVerifyIntegrity(doc.id)}
+                        disabled={verifyingDocId === doc.id}
+                        className="text-[11px] font-semibold text-slate-700 hover:underline disabled:opacity-50"
+                      >
+                        {verifyingDocId === doc.id ? 'Verifying...' : 'Verify Integrity'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleReprocessDocument(doc.id, true)}
+                        disabled={reprocessingDocId === doc.id}
+                        className="text-[11px] font-semibold text-violet-700 hover:underline disabled:opacity-50"
+                      >
+                        {reprocessingDocId === doc.id ? 'Re-Extracting...' : 'Re-Extract (VLM)'}
+                      </button>
+                      <a
+                        href={`/api/documents/${doc.id}/pages/1/image`}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-xs font-semibold text-blue-700 hover:underline flex items-center gap-1"
+                      >
+                        View Page <ExternalLink size={12} />
+                      </a>
+                    </div>
                   </div>
                 </div>
               ))}

@@ -1,8 +1,11 @@
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 from app.core.database import get_db
-from app.models.models import ApplicationCase, Document, Finding, ExtractedField, AuditEvent, BenchmarkRun
-from app.schemas.schemas import DashboardSummaryOut, ApiResponse
+from app.core.rbac import require_admin
+from app.models.models import ApplicationCase, Document, Finding, ExtractedField, AuditEvent, BenchmarkRun, ProcessingJob, User
+from app.schemas.schemas import DashboardSummaryOut, GovernanceDashboardOut, ApiResponse
+from app.services.governance_service import GovernanceService
+from app.services.job_queue_service import JobQueueService
 
 router = APIRouter(prefix="/dashboard", tags=["Dashboard"])
 
@@ -58,11 +61,25 @@ def get_dashboard_summary(db: Session = Depends(get_db)):
             "fn_count": latest_bench.fn_count
         }
 
+    # Recent processing jobs
+    recent_jobs = db.query(ProcessingJob).order_by(ProcessingJob.created_at.desc()).limit(6).all()
+    active_jobs = [JobQueueService.serialize_job(db, j) for j in recent_jobs]
+
     return ApiResponse(data=DashboardSummaryOut(
         total_cases=total_cases,
         total_documents=total_docs,
         findings_by_severity=by_severity,
         system_truth_states=truth_states,
         recent_activity=recent_activity,
-        latest_benchmark=bench_data
+        latest_benchmark=bench_data,
+        active_jobs=active_jobs,
     ))
+
+
+@router.get("/governance", response_model=ApiResponse[GovernanceDashboardOut])
+def get_admin_governance_dashboard(
+    db: Session = Depends(get_db),
+    admin_user: User = Depends(require_admin),
+):
+    metrics = GovernanceService.get_governance_dashboard(db)
+    return ApiResponse(data=GovernanceDashboardOut(**metrics))

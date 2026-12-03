@@ -100,10 +100,15 @@ def simulate_case(
             detail=f"Field IDs do not belong to case {case_id}: {sorted(invalid_fields)}",
         )
 
-    db_rules = db.query(ValidationRule).filter(ValidationRule.is_active == True).all()
+    all_db_rules = db.query(ValidationRule).all()
+    dynamic_rules = RuleEngine.build_dynamic_rules(all_db_rules)
+    rule_parameters = {r.rule_code: r.parameters for r in all_db_rules if r.parameters}
+    known_rule_codes = set(RULE_REGISTRY.keys()) | set(dynamic_rules.keys())
+
+    active_db_rules = [r for r in all_db_rules if r.is_active]
     baseline_rule_codes = (
-        {rule.rule_code for rule in db_rules}
-        if db_rules
+        {rule.rule_code for rule in active_db_rules}
+        if all_db_rules
         else set(RULE_REGISTRY)
     )
     scenario_rule_codes = (
@@ -111,7 +116,7 @@ def simulate_case(
         if payload.enabled_rule_codes is not None
         else baseline_rule_codes
     )
-    unknown_rules = scenario_rule_codes - RULE_REGISTRY.keys()
+    unknown_rules = scenario_rule_codes - known_rule_codes
     if unknown_rules:
         raise HTTPException(
             status_code=400,
@@ -151,18 +156,43 @@ def simulate_case(
     baseline_fields = fields
     baseline_claims = RuleEngine.build_claims(baseline_docs, baseline_fields)
 
+    def _build_integrity_ctx(doc_list: list[Document]) -> list[dict]:
+        return [
+            {
+                "document_id": d.id,
+                "document_name": d.original_filename,
+                "sha256_hash": d.sha256_hash,
+                "integrity_status": getattr(d, "integrity_status", "pending"),
+                "signals": (getattr(d, "integrity_report", None) or {}).get("signals", []),
+            }
+            for d in doc_list
+        ]
+
     baseline_results = RuleEngine.evaluate_claims(
         baseline_claims,
-        {"case_id": case.id, "case_number": case.case_number,
-         "institution_name": case.institution_name, "review_date": case.review_date},
+        {
+            "case_id": case.id,
+            "case_number": case.case_number,
+            "institution_name": case.institution_name,
+            "review_date": case.review_date,
+            "documents_integrity": _build_integrity_ctx(baseline_docs),
+            "rule_parameters": rule_parameters,
+        },
         baseline_rule_codes,
+        dynamic_rules=dynamic_rules,
     )
     scenario_results = RuleEngine.evaluate_claims(
         scenario_claims,
-        {"case_id": case.id, "case_number": case.case_number,
-         "institution_name": case.institution_name,
-         "review_date": scenario_review_date_value},
+        {
+            "case_id": case.id,
+            "case_number": case.case_number,
+            "institution_name": case.institution_name,
+            "review_date": scenario_review_date_value,
+            "documents_integrity": _build_integrity_ctx(included_documents),
+            "rule_parameters": rule_parameters,
+        },
         scenario_rule_codes,
+        dynamic_rules=dynamic_rules,
     )
 
     baseline_findings = [
